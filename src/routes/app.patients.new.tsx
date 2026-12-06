@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspaceData } from "@/lib/workspace-data";
+import { dateOfBirthFromAge, parsePatientAge } from "@/lib/patient-age";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/app/patients/new")({ component: NewPatient });
@@ -25,7 +26,7 @@ function NewPatient() {
   const { createPatient, doctors } = useWorkspaceData();
   const activeDoctors = doctors.filter(doctor => doctor.status === "Active");
   const [name, setName] = useState("");
-  const [dateOfBirth, setDateOfBirth] = useState("");
+  const [age, setAge] = useState("");
   const [gender, setGender] = useState("");
   const [bloodGroup, setBloodGroup] = useState("");
   const [phone, setPhone] = useState("");
@@ -42,9 +43,11 @@ function NewPatient() {
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!name.trim()) return toast.error("Full name is required");
-    if (!dateOfBirth || new Date(dateOfBirth) > new Date()) {
-      return toast.error("Enter a valid date of birth");
+    const parsedAge = parsePatientAge(age);
+    if (parsedAge === null) {
+      return toast.error("Enter a valid age");
     }
+    const dateOfBirth = dateOfBirthFromAge(parsedAge);
     if (!gender) return toast.error("Select a gender");
     if (!phone.trim()) return toast.error("Phone is required");
     setSaving(true);
@@ -82,7 +85,7 @@ function NewPatient() {
             <h2 className="mb-4 font-display text-base font-semibold">Personal information</h2>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-6">
               <Field label="Full name" span={4}><Input className="h-11 rounded-xl" placeholder="Liam Andersson" value={name} onChange={event => setName(event.target.value)} /></Field>
-              <Field label="Date of birth" span={2}><Input type="date" max={new Date().toISOString().slice(0, 10)} className="h-11 rounded-xl" value={dateOfBirth} onChange={event => setDateOfBirth(event.target.value)} /></Field>
+              <Field label="Age" span={2}><Input type="number" min={0} max={150} step={1} inputMode="numeric" className="h-11 rounded-xl" placeholder="35" value={age} onChange={event => setAge(event.target.value)} /></Field>
               <Field label="Gender" span={2}>
                 <Select value={gender} onValueChange={setGender}><SelectTrigger className="h-11 rounded-xl"><SelectValue placeholder="Select" /></SelectTrigger>
                   <SelectContent>

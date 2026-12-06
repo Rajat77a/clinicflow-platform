@@ -57,7 +57,7 @@ test("clinic admin can register a patient", async ({ page }) => {
   await page.goto("/app/patients/new");
 
   await page.getByPlaceholder("Liam Andersson").fill("E2E Patient");
-  await page.locator('input[type="date"]').fill("1994-03-12");
+  await page.locator('input[type="number"]').fill("32");
   const gender = page.locator('button[role="combobox"]').nth(0);
   await gender.click();
   await page.getByRole("option", { name: "Female" }).click();
