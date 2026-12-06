@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { dateOfBirthFromAge, parsePatientAge } from "./patient-age.ts";
+import { hasPermission, canAccessPath } from "./access-control.ts";
 
 const formSource = await readFile(
   new URL("../routes/app.patients.new.tsx", import.meta.url),
@@ -24,10 +26,50 @@ const patientDetailsMigrationSource = await readFile(
   ),
   "utf8",
 );
+const doctorPatientPermissionMigrationSource = await readFile(
+  new URL(
+    "../../supabase/migrations/20261206010000_grant_doctor_patients_write.sql",
+    import.meta.url,
+  ),
+  "utf8",
+);
 const repositorySource = await readFile(
   new URL("./supabase/workspace-repository.ts", import.meta.url),
   "utf8",
 );
+
+test("new patient form asks for age directly instead of date of birth", () => {
+  assert.match(formSource, /label="Age"/);
+  assert.match(formSource, /type="number"/);
+  assert.doesNotMatch(formSource, /label="Date of birth"/);
+  assert.doesNotMatch(formSource, /type="date"/);
+});
+
+test("patient age validation and birth date derivation stay consistent across timezones", () => {
+  assert.equal(parsePatientAge("35"), 35);
+  assert.equal(parsePatientAge("0"), 0);
+  assert.equal(parsePatientAge("150"), 150);
+  assert.equal(parsePatientAge(""), null);
+  assert.equal(parsePatientAge("-1"), null);
+  assert.equal(parsePatientAge("151"), null);
+  assert.equal(parsePatientAge("35.5"), null);
+  assert.equal(parsePatientAge("abc"), null);
+
+  const sampleNow = new Date(2026, 11, 6, 12, 0, 0);
+  assert.equal(dateOfBirthFromAge(35, sampleNow), "1991-01-01");
+  assert.equal(dateOfBirthFromAge(0, sampleNow), "2026-12-06");
+  assert.throws(() => dateOfBirthFromAge(-1));
+  assert.throws(() => dateOfBirthFromAge(151));
+});
+
+test("doctors have both route and database permission to register new patients", () => {
+  assert.equal(hasPermission("doctor", "patients.create"), true);
+  assert.equal(canAccessPath("doctor", "/app/patients/new"), true);
+  assert.match(
+    doctorPatientPermissionMigrationSource,
+    /insert into public\.role_permissions[\s\S]*\('doctor', 'patients\.write'\)/i,
+  );
+});
 
 test("patient form submits canonical database sex values", () => {
   assert.match(formSource, /value="male">Male/);
