@@ -50,7 +50,7 @@ function generateTempPassword() {
 }
 
 function UsersPage() {
-  const { user } = useAuth();
+  const { user, updateCurrentUserProfile } = useAuth();
   const {
     staffMembers,
     binStaffMembers,
@@ -98,7 +98,9 @@ function UsersPage() {
     const map = new Map<string, StaffMember>();
     
     // Add active / invited / expired staff members
+    const validClinicsSet = new Set(clinics.map(c => c.id).concat(clinics.map(c => c.shortId).filter((id): id is string => Boolean(id))));
     staffMembers.forEach(m => {
+      if (!m.clinicId || (!validClinicsSet.has(m.clinicId) && !m.previousClinicName)) return;
       const evalResult = evaluateStaffInviteStatus(m);
       if (evalResult.shouldAutoDelete) return;
       if (isClinicalAdmin && (evalResult.isExpired || evalResult.status === "Expired" || m.status === "Expired")) return;
@@ -124,6 +126,7 @@ function UsersPage() {
 
     // Ensure receptionists are represented in allUsers
     receptionists.forEach((r) => {
+      if (!r.clinicId || !validClinicsSet.has(r.clinicId)) return;
       const key = `${r.id}-receptionist`;
       const emailMatch = r.email
         ? Array.from(map.values()).some(
@@ -153,6 +156,7 @@ function UsersPage() {
 
     // Ensure doctors are represented in allUsers
     doctors.forEach((d) => {
+      if (!d.clinicId || !validClinicsSet.has(d.clinicId)) return;
       const key = `${d.id}-doctor`;
       const emailMatch = d.email
         ? Array.from(map.values()).some(
@@ -262,7 +266,7 @@ function UsersPage() {
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
 
-  const [superAdminForm, setSuperAdminForm] = useState({ name: "", email: "", phone: "" });
+  const [superAdminForm, setSuperAdminForm] = useState({ name: "", email: "", phone: "", hospitalId: clinics[0]?.id || "" });
   const [clinicAdminForm, setClinicAdminForm] = useState({ name: "", email: "", phone: "", hospitalId: "" });
   const [inviteStaffForm, setInviteStaffForm] = useState<{
     role: Role;
@@ -334,11 +338,12 @@ function UsersPage() {
         name: superAdminForm.name.trim(),
         email: superAdminForm.email.trim(),
         phone: superAdminForm.phone.trim(),
+        hospitalId: superAdminForm.hospitalId || clinics[0]?.id,
         tempPassword,
       });
       toast.success(`Super Admin added · invitation sent to ${superAdminForm.email.trim()}`);
       setSuperAdminDialogOpen(false);
-      setSuperAdminForm({ name: "", email: "", phone: "" });
+      setSuperAdminForm({ name: "", email: "", phone: "", hospitalId: clinics[0]?.id || "" });
       
       if (res) {
         setCreatedStaffInfo({
@@ -459,6 +464,7 @@ function UsersPage() {
             name: inviteStaffForm.name.trim(),
             email: inviteStaffForm.email.trim(),
             phone: inviteStaffForm.phone.trim(),
+            hospitalId: inviteStaffForm.hospitalId || clinics[0]?.id,
             tempPassword: generateTempPassword(),
           });
           roleTitle = "Super Admin";
@@ -564,6 +570,13 @@ function UsersPage() {
     if (user?.role === "clinic_admin") {
       return member.role !== "super_admin" && (member.clinicId === user.clinicId || !member.clinicId);
     }
+    // Doctors and receptionists can edit their own profile
+    if (
+      (user?.userId && member.id === user.userId) ||
+      (user?.email && member.email && user.email.toLowerCase() === member.email.toLowerCase())
+    ) {
+      return true;
+    }
     return false;
   }, [user]);
 
@@ -612,6 +625,14 @@ function UsersPage() {
       });
       setIsEditingStaff(false);
       setEditTarget(null);
+      if (
+        updateCurrentUserProfile &&
+        user &&
+        (user.userId === editTarget.id ||
+          (user.email && editTarget.email && user.email.toLowerCase() === editTarget.email.toLowerCase()))
+      ) {
+        updateCurrentUserProfile({ name: editStaffName.trim() });
+      }
       toast.success(`Updated details for ${editStaffName.trim()}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to update staff details");
@@ -1437,7 +1458,7 @@ function UsersPage() {
                         <div className="flex items-center justify-between gap-2">
                           <div className="font-semibold text-sm text-foreground">{clinic.name}</div>
                           <Badge variant="outline" className="font-mono text-[10px] text-primary border-primary/30 shrink-0">
-                            ID: {clinic.shortId || clinic.id}
+                            ID: {resolveClinicCode(clinic.shortId || clinic.id, clinics)}
                           </Badge>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 text-xs text-muted-foreground">

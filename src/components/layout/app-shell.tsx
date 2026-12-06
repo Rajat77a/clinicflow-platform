@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Activity,
@@ -35,7 +35,8 @@ import {
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth, ROLE_LABELS, type Role } from "@/lib/auth";
 import { canAccessPath } from "@/lib/access-control";
-import { useWorkspaceData } from "@/lib/workspace-data";
+import { useWorkspaceData, getStoredStaffDetails } from "@/lib/workspace-data";
+import { formatDoctorId, formatInvoiceId, formatPatientId, resolveClinicCode } from "@/lib/prescription-fields";
 import { SidebarNav } from "./sidebar-nav";
 
 function ClinicMark({ initials }: { initials: string }) {
@@ -109,7 +110,7 @@ type SearchResult =
 function GlobalSearch() {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { appointments, bills, doctors, searchPatients } = useWorkspaceData();
+  const { appointments, bills, doctors, searchPatients, clinics } = useWorkspaceData();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<SearchResult[]>([]);
@@ -139,7 +140,7 @@ function GlobalSearch() {
         id: doctor.id,
         kind: "doctor",
         name: doctor.name,
-        detail: `${doctor.specialty} · ${doctor.id}`,
+        detail: `${doctor.specialty} · ${formatDoctorId(doctor.id, resolveClinicCode(doctor.clinicId, clinics, user?.clinicId))}`,
       }));
     const appointmentResults: SearchResult[] = (canSearchAppointments ? appointments : [])
       .filter((appointment) =>
@@ -165,7 +166,7 @@ function GlobalSearch() {
         patientId: bill.patientId,
         kind: "invoice",
         name: bill.patient,
-        detail: `${bill.id} - ${bill.status}`,
+        detail: `${formatInvoiceId(bill.id, resolveClinicCode(bill.clinicId, clinics, user?.clinicId))} - ${bill.status}`,
       }));
     const workspaceResults = [...doctorResults, ...appointmentResults, ...invoiceResults];
     setSearching(true);
@@ -177,7 +178,7 @@ function GlobalSearch() {
             id: patient.id,
             kind: "patient",
             name: patient.name,
-            detail: `${patient.medicalRecordNumber ?? patient.id} · ${patient.phone}`,
+            detail: `${formatPatientId(patient.id, patient.medicalRecordNumber, resolveClinicCode(patient.clinicId, clinics, user?.clinicId))} · ${patient.phone}`,
           }));
           setResults([...patientResults, ...workspaceResults].slice(0, 10));
         })
@@ -304,11 +305,38 @@ function GlobalSearch() {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, logout, isDemoMode } = useAuth();
-  const { syncStatus } = useWorkspaceData();
+  const { user, logout, isDemoMode, updateCurrentUserProfile } = useAuth();
+  const { syncStatus, staffMembers, doctors, receptionists } = useWorkspaceData();
   const navigate = useNavigate();
   const [dark, setDark] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  
+  // Resolve most up-to-date staff name for current user across all roles and storage
+  const matchingStaff = useMemo(() => {
+    if (!user) return null;
+    const list = user.role === "doctor" ? doctors : user.role === "receptionist" ? receptionists : staffMembers;
+    const directMatch = (
+      list.find((m) => m.id === user.userId || (m.email && user.email && m.email.toLowerCase() === user.email.toLowerCase())) ||
+      staffMembers.find((m) => m.id === user.userId || (m.email && user.email && m.email.toLowerCase() === user.email.toLowerCase())) ||
+      doctors.find((d) => d.id === user.userId || (d.email && user.email && d.email.toLowerCase() === user.email.toLowerCase())) ||
+      receptionists.find((r) => r.id === user.userId || (r.email && user.email && r.email.toLowerCase() === user.email.toLowerCase()))
+    );
+    return directMatch;
+  }, [user, doctors, receptionists, staffMembers]);
+
+  const storedOverrideName = useMemo(() => {
+    if (!user) return "";
+    const stored = getStoredStaffDetails(user.userId, user.email);
+    return stored?.name || "";
+  }, [user, matchingStaff]);
+
+  const effectiveDisplayName = storedOverrideName || matchingStaff?.name || user?.name || "";
+
+  useEffect(() => {
+    if (effectiveDisplayName && user?.name && effectiveDisplayName !== user.name && updateCurrentUserProfile) {
+      updateCurrentUserProfile({ name: effectiveDisplayName });
+    }
+  }, [effectiveDisplayName, user?.name, updateCurrentUserProfile]);
   
   // -- ROLE SWITCHER LOGIC --
   const [availableRoles, setAvailableRoles] = useState<{role_code: string, hospital_id: string, hospital_name?: string}[]>([]);
@@ -456,14 +484,14 @@ export function AppShell({ children }: { children: ReactNode }) {
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" className="h-10 gap-2 rounded-xl px-2">
                   <div className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-primary to-info text-primary-foreground text-xs font-semibold">
-                    {user.name
+                    {effectiveDisplayName
                       .split(" ")
                       .map((n) => n[0])
                       .slice(0, 2)
                       .join("")}
                   </div>
                   <div className="hidden sm:block text-left leading-tight">
-                    <div className="text-sm font-semibold">{user.name.split(" ")[0]}</div>
+                    <div className="text-sm font-semibold">{effectiveDisplayName.split(" ")[0]}</div>
                     <div className="text-[10px] text-muted-foreground">
                       {ROLE_LABELS[user.role]}
                     </div>
@@ -473,7 +501,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-64">
                 <DropdownMenuLabel>
-                  <div className="font-semibold">{user.name}</div>
+                  <div className="font-semibold">{effectiveDisplayName}</div>
                   <div className="text-xs font-normal text-muted-foreground">{user.email}</div>
                 </DropdownMenuLabel>
                 {availableRoles.length > 1 && (
@@ -514,7 +542,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-sm text-muted-foreground">Welcome back,</div>
-              <div className="font-display text-lg font-bold tracking-tight">{user.name}</div>
+              <div className="font-display text-lg font-bold tracking-tight">{effectiveDisplayName}</div>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <ConnectionStatus status={syncStatus} />

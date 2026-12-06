@@ -99,7 +99,8 @@ function AppointmentsPage() {
     setSaving(true);
     try {
       await updateAppointment(draft);
-      toast.success(`Appointment ${draft.id} updated`);
+      const aptCode = formatAppointmentId(draft.id, resolveClinicCode(draft.clinicId, clinics, user?.clinicId));
+      toast.success(`Appointment ${aptCode} updated`);
       setEditing(null);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to update appointment");
@@ -179,7 +180,7 @@ function AppointmentsPage() {
 
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
         <DialogContent className="max-w-md">
-          <DialogHeader><DialogTitle>Edit appointment {editing?.id}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Edit appointment {editing ? formatAppointmentId(editing.id, resolveClinicCode(editing.clinicId, clinics, user?.clinicId)) : ""}</DialogTitle></DialogHeader>
           {draft && (
             <div className="space-y-3">
               <div className="text-sm">

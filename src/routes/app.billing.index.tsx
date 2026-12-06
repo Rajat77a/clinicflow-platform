@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { CheckCircle2, Eye, Pencil, Send } from "lucide-react";
+import { CheckCircle2, Eye, Pencil, Send, Printer, Copy, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { PaginationFooter } from "@/components/data/pagination-footer";
 import { PageHeader } from "@/components/layout/page-header";
@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -34,13 +35,14 @@ import { hasPermission } from "@/lib/access-control";
 import { useRecordPage } from "@/lib/use-record-page";
 import { useWorkspaceData, type Bill } from "@/lib/workspace-data";
 import { sendWhatsApp, formatBillWhatsAppMessage } from "@/lib/whatsapp";
-import { formatInvoiceId, resolveClinicCode } from "@/lib/prescription-fields";
+import { formatInvoiceId, resolveClinicCode, formatBillCopyText, formatBillPrintHtml } from "@/lib/prescription-fields";
+import { printDocument } from "@/lib/exporters";
 
 export const Route = createFileRoute("/app/billing/")({ component: BillingPage });
 
 function BillingPage() {
   const { user } = useAuth();
-  const { patients, clinics, getPatient, listBills, updateBill, updateBillNotes } = useWorkspaceData();
+  const { patients, clinics, getPatient, listBills, updateBill, updateBillNotes, softDeleteBill } = useWorkspaceData();
   const {
     rows: bills,
     total,
@@ -49,8 +51,11 @@ function BillingPage() {
     setOffset,
     isLoading,
     error,
+    refresh,
   } = useRecordPage(listBills);
   const [viewing, setViewing] = useState<Bill | null>(null);
+  const [billToTrash, setBillToTrash] = useState<Bill | null>(null);
+  const [isDeletingBill, setIsDeletingBill] = useState(false);
   const [payMethod, setPayMethod] = useState("Card");
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
   const [isEditingNotes, setIsEditingNotes] = useState(false);
@@ -59,6 +64,36 @@ function BillingPage() {
 
   const canEditNotes = user?.role === "clinic_admin" || user?.role === "receptionist" || user?.role === "super_admin";
   const canWriteBilling = user ? hasPermission(user.role, "billing.write") : false;
+  const canDeleteBill = user?.role === "clinic_admin" || user?.role === "super_admin";
+
+  const copyBillDetails = (bill: Bill) => {
+    const clinicCode = resolveClinicCode(bill.clinicId, clinics, user?.clinicId);
+    const text = formatBillCopyText({
+      ...bill,
+      clinicName: user?.clinic,
+      clinicCode,
+    });
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(
+        () => toast.success(`Copied invoice ${formatInvoiceId(bill.id, clinicCode)} details to clipboard`),
+        () => toast.error("Could not copy to clipboard"),
+      );
+    } else {
+      toast.info("Clipboard access unavailable");
+    }
+  };
+
+  const printBillDetails = (bill: Bill) => {
+    const clinicCode = resolveClinicCode(bill.clinicId, clinics, user?.clinicId);
+    const p = patients.find(pt => pt.id === bill.patientId);
+    const html = formatBillPrintHtml({
+      ...bill,
+      clinicName: user?.clinic,
+      clinicCode,
+      phone: p?.phone || p?.whatsappPhone,
+    });
+    printDocument(html, `Invoice ${formatInvoiceId(bill.id, clinicCode)}`);
+  };
 
   const shareBillWhatsApp = async (bill: Bill) => {
     let p = patients.find(pt => pt.id === bill.patientId);
@@ -98,12 +133,34 @@ function BillingPage() {
     setIsRecordingPayment(true);
     try {
       await updateBill({ ...viewing, status: "Paid", method: payMethod });
-      toast.success(`Invoice ${viewing.id} marked paid`);
+      const billCode = formatInvoiceId(viewing.id, resolveClinicCode(viewing.clinicId, clinics, user?.clinicId));
+      toast.success(`Invoice ${billCode} marked paid`);
       setViewing(null);
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : "Unable to record the payment");
     } finally {
       setIsRecordingPayment(false);
+    }
+  };
+
+  const handleMoveBillToTrash = async () => {
+    if (!billToTrash) return;
+    setIsDeletingBill(true);
+    try {
+      const billId = billToTrash.id;
+      const clinicCode = resolveClinicCode(billToTrash.clinicId, clinics, user?.clinicId);
+      const invoiceCode = formatInvoiceId(billId, clinicCode);
+      await softDeleteBill(billId);
+      toast.success(`Invoice ${invoiceCode} moved to Trash`);
+      setBillToTrash(null);
+      if (viewing?.id === billId) {
+        setViewing(null);
+      }
+      await refresh();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Failed to move bill to Trash");
+    } finally {
+      setIsDeletingBill(false);
     }
   };
 
@@ -169,12 +226,42 @@ function BillingPage() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      onClick={() => printBillDetails(bill)}
+                      title="Print invoice"
+                      aria-label={`Print bill ${bill.id}`}
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => copyBillDetails(bill)}
+                      title="Copy invoice details"
+                      aria-label={`Copy bill ${bill.id}`}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
                       onClick={() => shareBillWhatsApp(bill)}
                       title="Send on WhatsApp"
                       aria-label={`Send bill ${bill.id} on WhatsApp`}
                     >
                       <Send className="h-3.5 w-3.5" />
                     </Button>
+                    {canDeleteBill && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => setBillToTrash(bill)}
+                        title="Move to Trash"
+                        aria-label={`Move bill ${bill.id} to Trash`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
                 </TableCell>
               </TableRow>
@@ -200,7 +287,7 @@ function BillingPage() {
           }
         }}
       >
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl sm:max-w-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden">
           <DialogHeader><DialogTitle>Invoice {viewing ? formatInvoiceId(viewing.id, resolveClinicCode(viewing.clinicId, clinics, user?.clinicId)) : ""}</DialogTitle></DialogHeader>
           {viewing && (
             <div className="space-y-4 text-sm">
@@ -322,21 +409,50 @@ function BillingPage() {
               )}
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter className="flex-wrap gap-2 sm:justify-end">
             {viewing && (
-              <Button
-                variant="outline"
-                onClick={() => shareBillWhatsApp(viewing)}
-                title="Send invoice on WhatsApp"
-              >
-                <Send className="mr-1.5 h-4 w-4" />
-                Send on WhatsApp
-              </Button>
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => printBillDetails(viewing)}
+                  title="Print invoice"
+                >
+                  <Printer className="mr-1.5 h-4 w-4" />
+                  Print
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => copyBillDetails(viewing)}
+                  title="Copy invoice details"
+                >
+                  <Copy className="mr-1.5 h-4 w-4" />
+                  Copy
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => shareBillWhatsApp(viewing)}
+                  title="Send invoice on WhatsApp"
+                >
+                  <Send className="mr-1.5 h-4 w-4" />
+                  Send on WhatsApp
+                </Button>
+              </>
             )}
             {canWriteBilling && viewing?.status !== "Paid" && (
               <Button onClick={markPaid} disabled={isRecordingPayment}>
                 <CheckCircle2 className="mr-1.5 h-4 w-4" />
                 {isRecordingPayment ? "Recording..." : "Mark as paid"}
+              </Button>
+            )}
+            {canDeleteBill && viewing && (
+              <Button
+                variant="outline"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive border-destructive/30"
+                onClick={() => setBillToTrash(viewing)}
+                title="Move invoice to Trash"
+              >
+                <Trash2 className="mr-1.5 h-4 w-4" />
+                Move to Trash
               </Button>
             )}
             <Button
@@ -347,6 +463,53 @@ function BillingPage() {
               }}
             >
               Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirmation Dialog to Move Bill to Trash */}
+      <Dialog
+        open={Boolean(billToTrash)}
+        onOpenChange={(open) => {
+          if (!open && !isDeletingBill) {
+            setBillToTrash(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-5 w-5 text-destructive" />
+              Move Invoice to Trash?
+            </DialogTitle>
+            <DialogDescription className="space-y-2 pt-2 text-left">
+              <p>
+                Are you sure you want to move invoice{" "}
+                <span className="font-mono font-semibold text-foreground">
+                  {billToTrash ? formatInvoiceId(billToTrash.id, resolveClinicCode(billToTrash.clinicId, clinics, user?.clinicId)) : ""}
+                </span>{" "}
+                for patient <span className="font-semibold text-foreground">{billToTrash?.patient}</span> to the Trash?
+              </p>
+              <p className="text-xs text-muted-foreground">
+                It will be safely retained in the Trash bin for 60 days before auto-purging. Clinical Admins can restore it anytime.
+              </p>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:justify-end">
+            <Button
+              variant="outline"
+              onClick={() => setBillToTrash(null)}
+              disabled={isDeletingBill}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleMoveBillToTrash}
+              disabled={isDeletingBill}
+            >
+              {isDeletingBill ? "Moving..." : "Move to Trash"}
             </Button>
           </DialogFooter>
         </DialogContent>

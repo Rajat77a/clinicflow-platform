@@ -26,6 +26,9 @@ import {
   formatLabReportId,
   formatAppointmentId,
   resolveClinicCode,
+  formatPrescriptionCopyText,
+  formatBillCopyText,
+  formatBillPrintHtml,
 } from "@/lib/prescription-fields";
 import { useAuth } from "@/lib/auth";
 import { hasPermission } from "@/lib/access-control";
@@ -37,7 +40,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   Phone, Mail, MapPin, MessageCircle, Calendar, FileText, Receipt,
   FolderOpen, FlaskConical, Download, Send, Printer, Edit, Eye,
-  Trash2, AlertTriangle, Pencil, Check, X, Upload, Plus, File, ArrowLeft,
+  Trash2, AlertTriangle, Pencil, Check, X, Upload, Plus, File, ArrowLeft, Copy,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useRecordPage } from "@/lib/use-record-page";
@@ -93,6 +96,7 @@ function PatientProfile() {
     listDocuments,
     updateBillNotes,
     softDeletePatient,
+    softDeleteBill,
     updatePatient,
     listPatientDocuments,
     uploadPatientDocument,
@@ -109,6 +113,8 @@ function PatientProfile() {
   const [viewingLab, setViewingLab] = useState<LabReport | null>(null);
   const [showTrashDialog, setShowTrashDialog] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [billToTrash, setBillToTrash] = useState<Bill | null>(null);
+  const [isDeletingBill, setIsDeletingBill] = useState(false);
   const [patientDocs, setPatientDocs] = useState<PatientDocument[]>([]);
   const [isUploadingDoc, setIsUploadingDoc] = useState(false);
   const [viewingDoc, setViewingDoc] = useState<PatientDocument | null>(null);
@@ -253,6 +259,27 @@ function PatientProfile() {
     }
   };
 
+  const handleMoveBillToTrash = async () => {
+    if (!billToTrash) return;
+    setIsDeletingBill(true);
+    try {
+      const billId = billToTrash.id;
+      const bClinicCode = resolveClinicCode(billToTrash.clinicId, clinics, user?.clinicId);
+      const invoiceCode = formatInvoiceId(billId, bClinicCode);
+      await softDeleteBill(billId);
+      toast.success(`Invoice ${invoiceCode} moved to Trash`);
+      setBillToTrash(null);
+      if (viewingBill?.id === billId) {
+        setViewingBill(null);
+      }
+      await billsPage.refresh();
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Failed to move bill to Trash");
+    } finally {
+      setIsDeletingBill(false);
+    }
+  };
+
   const handleOpenEditModal = () => {
     if (!patient) return;
     setEditName(patient.name || "");
@@ -352,6 +379,48 @@ function PatientProfile() {
 
   const getPatientWhatsAppNumber = () => {
     return patient.whatsappPhone?.trim() || "";
+  };
+
+  const copyRx = (rx: Prescription) => {
+    const text = formatPrescriptionCopyText({
+      ...rx,
+      clinicName: user?.clinic,
+      clinicCode,
+    });
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(
+        () => toast.success(`Copied prescription ${formatPrescriptionId(rx.id, clinicCode)} details to clipboard`),
+        () => toast.error("Could not copy to clipboard"),
+      );
+    } else {
+      toast.info("Clipboard access unavailable");
+    }
+  };
+
+  const printBill = (b: Bill) => {
+    const html = formatBillPrintHtml({
+      ...b,
+      clinicName: user?.clinic,
+      clinicCode,
+      phone: patient.phone || patient.whatsappPhone,
+    });
+    printDocument(html, `Invoice ${formatInvoiceId(b.id, clinicCode)}`);
+  };
+
+  const copyBill = (b: Bill) => {
+    const text = formatBillCopyText({
+      ...b,
+      clinicName: user?.clinic,
+      clinicCode,
+    });
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(
+        () => toast.success(`Copied invoice ${formatInvoiceId(b.id, clinicCode)} details to clipboard`),
+        () => toast.error("Could not copy to clipboard"),
+      );
+    } else {
+      toast.info("Clipboard access unavailable");
+    }
   };
 
   const shareRx = (rx: Prescription) => {
@@ -575,6 +644,15 @@ function PatientProfile() {
                         >
                           <Printer className="h-3.5 w-3.5" />
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => copyRx(r)}
+                          aria-label={`Copy ${r.id}`}
+                          title={`Copy ${r.id}`}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </Button>
                         {canUseExternalSharing && (
                           <Button
                             size="sm"
@@ -691,9 +769,27 @@ function PatientProfile() {
                           <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); setViewingBill(b); }} aria-label={`View ${b.id}`} title={`View ${b.id}`}>
                             <Eye className="h-3.5 w-3.5" />
                           </Button>
+                          <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); printBill(b); }} aria-label={`Print ${b.id}`} title={`Print invoice`}>
+                            <Printer className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); copyBill(b); }} aria-label={`Copy ${b.id}`} title={`Copy invoice details`}>
+                            <Copy className="h-3.5 w-3.5" />
+                          </Button>
                           {canUseExternalSharing && (
                             <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); shareBill(b); }} aria-label={`Share ${b.id} on WhatsApp`} title="Send on WhatsApp">
                               <Send className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              onClick={(e) => { e.stopPropagation(); setBillToTrash(b); }}
+                              aria-label={`Move bill ${b.id} to Trash`}
+                              title="Move to Trash"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           )}
                         </div>
@@ -888,7 +984,7 @@ function PatientProfile() {
           }
         }}
       >
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-2xl sm:max-w-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden">
           <DialogHeader><DialogTitle>Invoice {viewingBill ? formatInvoiceId(viewingBill.id, clinicCode) : ""}</DialogTitle></DialogHeader>
           {viewingBill && (
             <div className="space-y-4 text-sm">
@@ -1002,10 +1098,30 @@ function PatientProfile() {
                 </div>
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+            {viewingBill && (
+              <>
+                <Button variant="outline" onClick={() => printBill(viewingBill)}>
+                  <Printer className="mr-1.5 h-4 w-4" />Print
+                </Button>
+                <Button variant="outline" onClick={() => copyBill(viewingBill)}>
+                  <Copy className="mr-1.5 h-4 w-4" />Copy
+                </Button>
+              </>
+            )}
             {canUseExternalSharing && (
               <Button variant="outline" onClick={() => viewingBill && shareBill(viewingBill)}>
                 <Send className="mr-1.5 h-4 w-4" />Send on WhatsApp
+              </Button>
+            )}
+            {canDelete && viewingBill && (
+              <Button
+                variant="outline"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive border-destructive/30"
+                onClick={() => setBillToTrash(viewingBill)}
+                title="Move invoice to Trash"
+              >
+                <Trash2 className="mr-1.5 h-4 w-4" />Move to Trash
               </Button>
             )}
             <Button onClick={() => {
@@ -1258,6 +1374,10 @@ function PatientProfile() {
                     <Printer className="mr-1.5 h-3.5 w-3.5" />
                     Print
                   </Button>
+                  <Button variant="outline" size="sm" onClick={() => copyRx(viewingRx)}>
+                    <Copy className="mr-1.5 h-3.5 w-3.5" />
+                    Copy
+                  </Button>
                   {canUseExternalSharing && (
                     <Button variant="default" size="sm" onClick={() => shareRx(viewingRx)}>
                       <Send className="mr-1.5 h-3.5 w-3.5" />
@@ -1466,6 +1586,52 @@ function PatientProfile() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+      {/* Confirmation Dialog to Move Bill to Trash */}
+      <Dialog
+        open={Boolean(billToTrash)}
+        onOpenChange={(open) => {
+          if (!open && !isDeletingBill) {
+            setBillToTrash(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-5 w-5 text-destructive" />
+              Move Invoice to Trash?
+            </DialogTitle>
+            <DialogDescription className="space-y-2 pt-2 text-left">
+              <p>
+                Are you sure you want to move invoice{" "}
+                <span className="font-mono font-semibold text-foreground">
+                  {billToTrash ? formatInvoiceId(billToTrash.id, clinicCode) : ""}
+                </span>{" "}
+                for patient <span className="font-semibold text-foreground">{patient?.name}</span> to the Trash?
+              </p>
+              <p className="text-xs text-muted-foreground">
+                It will be safely retained in the Trash bin for 60 days before auto-purging. Clinical Admins can restore it anytime.
+              </p>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:justify-end">
+            <Button
+              variant="outline"
+              onClick={() => setBillToTrash(null)}
+              disabled={isDeletingBill}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleMoveBillToTrash}
+              disabled={isDeletingBill}
+            >
+              {isDeletingBill ? "Moving..." : "Move to Trash"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </>
